@@ -120,7 +120,7 @@ http_port ${HTTP_PORT}
 auth_param basic program ${AUTH_HELPER} /etc/squid/passwd
 auth_param basic children 5 startup=1 idle=1
 auth_param basic realm HTTP Proxy Authentication Required
-auth_param basic credentialsttl 10 seconds
+auth_param basic credentialsttl 5 seconds
 auth_param basic casesensitive on
 
 acl authenticated proxy_auth REQUIRED
@@ -145,7 +145,9 @@ connect_timeout 30 seconds
 read_timeout 2 minutes
 request_timeout 2 minutes
 pid_filename /run/squid.pid
+logformat fox_quota %ts.%03tu %[un %>st %<st %st %Ss/%03>Hs %rm
 access_log stdio:/var/log/squid/access.log squid
+access_log stdio:/var/log/squid/quota.log fox_quota
 cache_log /var/log/squid/cache.log
 EOF
 

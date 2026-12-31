@@ -18,6 +18,10 @@ module.exports = async function handler(req, res) {
       const r = await agentFetch(`/api/proxies/${encodeURIComponent(username)}`, { method: 'PUT', body: rest });
       return res.status(r.status).json(r.data);
     }
+    if (req.method === 'PATCH') {
+      const r = await agentFetch('/api/proxies/reset-usage', { method: 'POST', body: req.body || {} });
+      return res.status(r.status).json(r.data);
+    }
     if (req.method === 'DELETE') {
       const b = req.body || {};
       if (b.mode === 'all' || Array.isArray(b.usernames)) {

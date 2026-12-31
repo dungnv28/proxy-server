@@ -42,13 +42,29 @@
     .pill{display:inline-flex;align-items:center;padding:3px 9px;border-radius:999px;font-size:12px;font-weight:600}
     .pill.active{background:rgba(34,197,94,.15);color:#86efac}
     .pill.disabled{background:rgba(239,68,68,.15);color:#fca5a5}
+    .pill.quota_exceeded{background:rgba(245,158,11,.18);color:#fcd34d;border:1px solid rgba(245,158,11,.35)}
+    .q-cell{min-width:170px}
+    .q-top{display:flex;justify-content:space-between;align-items:baseline;gap:8px;font-size:12.5px}
+    .q-sub{font-size:11px;color:var(--muted);margin-top:3px;display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+    .q-bar{height:6px;background:#0b1222;border:1px solid var(--border);border-radius:999px;overflow:hidden;margin-top:5px}
+    .q-fill{height:100%;border-radius:999px;background:linear-gradient(90deg,#38bdf8,#22c55e);transition:width .25s ease}
+    .q-fill.warn{background:linear-gradient(90deg,#f59e0b,#fbbf24)}
+    .q-fill.full{background:linear-gradient(90deg,#ef4444,#f97316)}
+    .tag-mini{display:inline-flex;align-items:center;padding:1px 6px;border-radius:5px;font-size:10.5px;font-weight:600;background:rgba(56,189,248,.12);color:#7dd3fc;border:1px solid rgba(56,189,248,.22)}
+    .tag-mini.unlim{background:rgba(148,163,184,.1);color:#cbd5e1;border-color:rgba(148,163,184,.22)}
+    .row-inline{display:grid;grid-template-columns:1fr 96px;gap:8px}
+    .chips{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px}
+    .chip{padding:4px 9px;border-radius:6px;border:1px solid var(--border);background:#0b1222;color:var(--muted);font-size:11.5px;font-weight:600;cursor:pointer;transition:.15s}
+    .chip:hover{border-color:var(--accent);color:var(--text)}
+    .info-box{background:rgba(56,189,248,.08);border:1px solid rgba(56,189,248,.28);color:#bae6fd;border-radius:9px;padding:10px 12px;font-size:12.5px;margin-bottom:12px;line-height:1.55}
     .warn-box{background:rgba(245,158,11,.12);border:1px solid rgba(245,158,11,.45);color:#fcd34d;border-radius:9px;padding:10px 12px;font-size:13px;margin-bottom:14px}
     .modal-bg{position:fixed;inset:0;background:rgba(2,6,23,.75);display:none;align-items:center;justify-content:center;padding:16px;z-index:50}
     .modal-bg.open{display:flex}
-    .modal{background:var(--card);border:1px solid var(--border);border-radius:14px;padding:22px;width:100%;max-width:440px}
+    .modal{background:var(--card);border:1px solid var(--border);border-radius:14px;padding:22px;width:100%;max-width:460px;max-height:92vh;overflow-y:auto}
     .modal h2{font-size:18px;margin-bottom:14px}
     .fg{margin-bottom:12px}
     .fg label{display:block;font-size:12.5px;color:var(--muted);margin-bottom:5px}
+    .hint{font-size:11.5px;color:var(--muted);margin-top:4px}
     .toast{position:fixed;bottom:18px;right:18px;background:#0f172a;border:1px solid var(--accent);color:var(--text);padding:11px 16px;border-radius:10px;font-size:13.5px;display:none;z-index:99;box-shadow:0 8px 30px rgba(0,0,0,.4)}
     .toast.err{border-color:var(--red);color:#fecaca}
     .hidden{display:none!important}
@@ -85,7 +101,7 @@
 
   <div id="appView" class="wrap hidden">
     <div class="topbar">
-      <div class="brand"><div class="logo">FP</div><div><h1>Quản lý HTTP Proxy (Squid)</h1><div style="font-size:12.5px;color:var(--muted)">Định dạng chuẩn <span class="mono">ip:port:user:pass</span> • Tài khoản: <b id="whoamiLabel">admin</b></div></div></div>
+      <div class="brand"><div class="logo">FP</div><div><h1>Quản lý HTTP Proxy (Squid)</h1><div style="font-size:12.5px;color:var(--muted)">Định dạng chuẩn <span class="mono">ip:port:user:pass</span> • Tài khoản: <b id="whoamiLabel">admin</b> • Tốc độ không giới hạn</div></div></div>
       <div class="toolbar-group">
         <button class="btn" onclick="openPwModal()">🔑 Đổi mật khẩu</button>
         <button class="btn" onclick="restartSquid()">↻ Restart Squid</button>
@@ -97,7 +113,8 @@
     <div class="stats">
       <div class="stat"><div class="k">Server / Port</div><div class="v mono" id="stAddr">-</div></div>
       <div class="stat"><div class="k">Trạng thái Squid</div><div class="v" id="stSquid">-</div></div>
-      <div class="stat"><div class="k">Tổng / Hoạt động</div><div class="v" id="stCount">-</div></div>
+      <div class="stat"><div class="k">Tổng / Hoạt động</div><div class="v" id="stCount">-</div><div id="stQuotaNote" style="font-size:11.5px;color:#fcd34d;margin-top:2px"></div></div>
+      <div class="stat"><div class="k">Tổng Data đã dùng</div><div class="v" id="stData">-</div></div>
       <div class="stat"><div class="k">RAM VPS</div><div class="v" id="stRam">-</div></div>
     </div>
 
@@ -108,13 +125,15 @@
           <button class="btn btn-green" onclick="openCreate('bulk')">+ Tạo hàng loạt</button>
           <button class="btn" onclick="copyAll()">📋 Copy tất cả</button>
           <button class="btn" onclick="exportTxt()">⬇ Xuất .txt</button>
+          <button class="btn btn-amber" onclick="resetSelected()">↺ Reset Data</button>
           <button class="btn btn-danger" onclick="deleteSelected()">🗑 Xóa đã chọn</button>
         </div>
         <div class="toolbar-group">
-          <input id="searchBox" placeholder="Tìm user / ghi chú..." style="width:200px" oninput="render()" />
-          <select id="filterStatus" style="width:140px" onchange="render()">
+          <input id="searchBox" placeholder="Tìm user / ghi chú..." style="width:190px" oninput="render()" />
+          <select id="filterStatus" style="width:155px" onchange="render()">
             <option value="all">Tất cả</option>
             <option value="active">Đang bật</option>
+            <option value="quota_exceeded">Hết dung lượng</option>
             <option value="disabled">Đã khóa</option>
           </select>
         </div>
@@ -127,6 +146,7 @@
               <th style="width:32px"><input type="checkbox" id="chkAll" onchange="toggleAll(this.checked)" /></th>
               <th>Proxy (IP:PORT:USER:PASS)</th>
               <th>Trạng thái</th>
+              <th>Dung lượng Data</th>
               <th>Ghi chú</th>
               <th>Check live</th>
               <th style="text-align:right">Thao tác</th>
@@ -146,7 +166,33 @@
         <div class="fg hidden" id="cCountWrap"><label>Số lượng proxy (1–100)</label><input id="cCount" type="number" min="1" max="100" value="5" /></div>
         <div class="fg" id="cUserWrap"><label>Username (để trống để tự sinh)</label><input id="cUser" placeholder="vd: proxy_01" /></div>
         <div class="fg" id="cPassWrap"><label>Password (để trống để tự sinh)</label><input id="cPass" placeholder="Tối thiểu 4 ký tự" /></div>
-        <div class="fg"><label>Ghi chú</label><input id="cNote" placeholder="vd: Dùng cho tool / khách hàng A" /></div>
+        <div class="fg">
+          <label>Giới hạn dung lượng Data (tốc độ luôn không giới hạn)</label>
+          <div class="chips">
+            <button type="button" class="chip" onclick="setQuotaPreset('c',0,'GB')">∞ Không giới hạn</button>
+            <button type="button" class="chip" onclick="setQuotaPreset('c',500,'MB')">500 MB</button>
+            <button type="button" class="chip" onclick="setQuotaPreset('c',1,'GB')">1 GB</button>
+            <button type="button" class="chip" onclick="setQuotaPreset('c',5,'GB')">5 GB</button>
+            <button type="button" class="chip" onclick="setQuotaPreset('c',10,'GB')">10 GB</button>
+            <button type="button" class="chip" onclick="setQuotaPreset('c',50,'GB')">50 GB</button>
+          </div>
+          <div class="row-inline">
+            <input id="cQuotaVal" type="number" min="0" step="any" placeholder="0 = Không giới hạn" value="0" />
+            <select id="cQuotaUnit">
+              <option value="GB" selected>GB</option>
+              <option value="MB">MB</option>
+            </select>
+          </div>
+          <div class="hint">Khi dùng hết dung lượng (upload + download), proxy sẽ tự dừng hoạt động. Băng thông/tốc độ vẫn tối đa không giới hạn.</div>
+        </div>
+        <div class="fg">
+          <label>Chu kỳ tự reset dung lượng</label>
+          <select id="cQuotaCycle">
+            <option value="none">Không tự reset (tổng cố định)</option>
+            <option value="monthly">Tự reset mỗi tháng (30 ngày)</option>
+          </select>
+        </div>
+        <div class="fg"><label>Ghi chú</label><input id="cNote" placeholder="vd: Gói 1GB/tháng - Khách A" /></div>
         <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:16px">
           <button type="button" class="btn" onclick="closeModal('createModal')">Hủy</button>
           <button type="submit" class="btn btn-primary">Tạo ngay</button>
@@ -158,10 +204,37 @@
   <div class="modal-bg" id="editModal">
     <div class="modal">
       <h2>Sửa Proxy: <span class="mono" id="eTitle"></span></h2>
+      <div class="info-box" id="eUsageInfo">-</div>
       <form id="editForm">
         <input type="hidden" id="eUser" />
         <div class="fg"><label>Mật khẩu mới (để trống nếu giữ nguyên)</label><input id="ePass" placeholder="Nhập mật khẩu mới" /></div>
         <div class="fg"><label><input type="checkbox" id="eRegen" style="width:auto;margin-right:6px" />Tự sinh mật khẩu ngẫu nhiên mới</label></div>
+        <div class="fg">
+          <label>Giới hạn dung lượng Data (tốc độ không giới hạn)</label>
+          <div class="chips">
+            <button type="button" class="chip" onclick="setQuotaPreset('e',0,'GB')">∞ Không giới hạn</button>
+            <button type="button" class="chip" onclick="setQuotaPreset('e',500,'MB')">500 MB</button>
+            <button type="button" class="chip" onclick="setQuotaPreset('e',1,'GB')">1 GB</button>
+            <button type="button" class="chip" onclick="setQuotaPreset('e',5,'GB')">5 GB</button>
+            <button type="button" class="chip" onclick="setQuotaPreset('e',10,'GB')">10 GB</button>
+            <button type="button" class="chip" onclick="setQuotaPreset('e',50,'GB')">50 GB</button>
+          </div>
+          <div class="row-inline">
+            <input id="eQuotaVal" type="number" min="0" step="any" placeholder="0 = Không giới hạn" value="0" />
+            <select id="eQuotaUnit">
+              <option value="GB" selected>GB</option>
+              <option value="MB">MB</option>
+            </select>
+          </div>
+        </div>
+        <div class="fg">
+          <label>Chu kỳ tự reset dung lượng</label>
+          <select id="eQuotaCycle">
+            <option value="none">Không tự reset (tổng cố định)</option>
+            <option value="monthly">Tự reset mỗi tháng (30 ngày)</option>
+          </select>
+        </div>
+        <div class="fg"><label><input type="checkbox" id="eResetUsage" style="width:auto;margin-right:6px" />Reset dung lượng đã dùng về 0 (tự mở lại nếu đang hết dung lượng)</label></div>
         <div class="fg"><label>Ghi chú</label><input id="eNote" /></div>
         <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:16px">
           <button type="button" class="btn" onclick="closeModal('editModal')">Hủy</button>
@@ -290,13 +363,76 @@
       } catch (err) { toast(err.message, true); }
     });
 
+    function fmtBytes(b) {
+      const n = Math.max(0, Number(b) || 0);
+      if (n < 1024) return n + ' B';
+      if (n < 1024 ** 2) return (n / 1024).toFixed(1) + ' KB';
+      if (n < 1024 ** 3) return (n / 1024 ** 2).toFixed(2) + ' MB';
+      if (n < 1024 ** 4) return (n / 1024 ** 3).toFixed(2) + ' GB';
+      return (n / 1024 ** 4).toFixed(2) + ' TB';
+    }
+    function setQuotaPreset(prefix, val, unit) {
+      document.getElementById(prefix + 'QuotaVal').value = val;
+      document.getElementById(prefix + 'QuotaUnit').value = unit;
+    }
+    function readQuotaBytes(prefix) {
+      const raw = String(document.getElementById(prefix + 'QuotaVal').value || '').trim();
+      if (!raw || Number(raw) <= 0) return 0;
+      const num = Number(raw);
+      if (!Number.isFinite(num) || num < 0) throw new Error('Dung lượng giới hạn không hợp lệ');
+      const unit = document.getElementById(prefix + 'QuotaUnit').value;
+      return Math.round(num * (unit === 'MB' ? 1024 ** 2 : 1024 ** 3));
+    }
+    function fillQuotaInputs(prefix, bytes) {
+      const b = Math.max(0, Number(bytes) || 0);
+      if (b === 0) { setQuotaPreset(prefix, 0, 'GB'); return; }
+      if (b >= 1024 ** 3 && (b % (1024 ** 3) === 0 || (b / (1024 ** 3)) >= 1)) {
+        setQuotaPreset(prefix, Number((b / (1024 ** 3)).toFixed(3)), 'GB');
+      } else {
+        setQuotaPreset(prefix, Number((b / (1024 ** 2)).toFixed(2)), 'MB');
+      }
+    }
+    function statusBadge(st) {
+      if (st === 'active') return '<span class="pill active">Hoạt động</span>';
+      if (st === 'quota_exceeded') return '<span class="pill quota_exceeded">Hết dung lượng</span>';
+      return '<span class="pill disabled">Đã khóa</span>';
+    }
+    function quotaCellHtml(p) {
+      const qb = Number(p.quotaBytes) || 0;
+      const ub = Number(p.usedBytes) || 0;
+      const up = Number(p.uploadBytes) || 0;
+      const down = Number(p.downloadBytes) || 0;
+      const cycleTag = p.quotaCycle === 'monthly'
+        ? `<span class="tag-mini" title="Reset kế tiếp: ${esc(p.quotaResetAt || '-')}">Mỗi tháng</span>`
+        : '';
+      if (qb <= 0) {
+        return `<div class="q-cell">
+          <div class="q-top"><b>${fmtBytes(ub)}</b><span class="tag-mini unlim">∞ Không giới hạn</span></div>
+          <div class="q-sub"><span>↑ ${fmtBytes(up)}</span><span>↓ ${fmtBytes(down)}</span></div>
+        </div>`;
+      }
+      const pct = Math.min(100, (ub / qb) * 100);
+      const cls = pct >= 100 ? 'full' : (pct >= 75 ? 'warn' : '');
+      const rem = Math.max(0, qb - ub);
+      const resetNote = p.quotaCycle === 'monthly' && p.quotaResetAt ? `Reset: ${esc(p.quotaResetAt.slice(0,10))}` : 'Cố định';
+      return `<div class="q-cell">
+        <div class="q-top"><b>${fmtBytes(ub)}</b><span style="color:var(--muted)">/ ${fmtBytes(qb)} (${pct.toFixed(pct >= 10 || pct === 0 ? 0 : 1)}%)</span></div>
+        <div class="q-bar"><div class="q-fill ${cls}" style="width:${pct}%"></div></div>
+        <div class="q-sub">${cycleTag}<span>Còn: ${fmtBytes(rem)}</span><span title="Upload / Download">↑${fmtBytes(up)} ↓${fmtBytes(down)}</span><span>• ${resetNote}</span></div>
+      </div>`;
+    }
+
     async function loadProxies() {
       try {
         const d = await api('/api/proxies');
         ALL = d.proxies || [];
         document.getElementById('stAddr').textContent = `${d.serverIp}:${d.httpPort}`;
         const active = ALL.filter(x => x.status === 'active').length;
+        const exceeded = ALL.filter(x => x.status === 'quota_exceeded').length;
         document.getElementById('stCount').textContent = `${ALL.length} / ${active}`;
+        document.getElementById('stQuotaNote').textContent = exceeded > 0 ? `${exceeded} proxy hết dung lượng` : '';
+        const totalUsed = d.totalUsedBytes ?? ALL.reduce((s, x) => s + (Number(x.usedBytes) || 0), 0);
+        document.getElementById('stData').textContent = fmtBytes(totalUsed);
         const sys = d.system || {};
         document.getElementById('stSquid').innerHTML = `<span class="dot ${sys.squidActive?'':'off'}"></span>${sys.squidActive?'Online':'Offline'}`;
         document.getElementById('stRam').textContent = `${sys.memUsedMB||0} / ${sys.memTotalMB||0} MB`;
@@ -313,21 +449,30 @@
     function render() {
       const rows = filtered();
       const tb = document.getElementById('tbody');
-      if (!rows.length) { tb.innerHTML = `<tr><td colspan="6" style="text-align:center;color:var(--muted);padding:26px">Chưa có proxy nào. Bấm "+ Tạo 1 Proxy" hoặc "+ Tạo hàng loạt" để bắt đầu!</td></tr>`; return; }
+      if (!rows.length) { tb.innerHTML = `<tr><td colspan="7" style="text-align:center;color:var(--muted);padding:26px">Chưa có proxy phù hợp. Bấm "+ Tạo 1 Proxy" hoặc "+ Tạo hàng loạt" để bắt đầu!</td></tr>`; return; }
       tb.innerHTML = rows.map(p => {
         const tr = TEST_RESULTS[p.username];
         const testHtml = tr ? (tr.ok ? `<span style="color:#86efac">✓ ${esc(tr.exitIp)} (${tr.latencyMs}ms)</span>` : `<span style="color:#fca5a5">✕ ${esc(tr.error||tr.httpCode)}</span>`) : `<span style="color:var(--muted)">-</span>`;
+        const canReset = (Number(p.usedBytes) || 0) > 0 || p.status === 'quota_exceeded';
+        const toggleBtn = p.status === 'quota_exceeded'
+          ? `<button class="btn btn-sm btn-green" onclick="resetOne('${esc(p.username)}')">Reset</button>`
+          : `<button class="btn btn-sm" onclick="toggleStatus('${esc(p.username)}','${p.status==='active'?'disabled':'active'}')">${p.status==='active'?'Khóa':'Mở'}</button>`;
+        const extraReset = (p.status !== 'quota_exceeded' && canReset)
+          ? `<button class="btn btn-sm" title="Reset data đã dùng về 0" onclick="resetOne('${esc(p.username)}')">↺</button>`
+          : '';
         return `<tr>
           <td><input type="checkbox" class="row-chk" value="${esc(p.username)}" /></td>
           <td><div class="mono">${esc(p.proxyString)}</div><div style="font-size:11.5px;color:var(--muted)">${esc(p.createdAt)}</div></td>
-          <td><span class="pill ${p.status}">${p.status==='active'?'Hoạt động':'Đã khóa'}</span></td>
+          <td>${statusBadge(p.status)}</td>
+          <td>${quotaCellHtml(p)}</td>
           <td>${esc(p.note||'-')}</td>
           <td style="font-size:12.5px">${testHtml}</td>
           <td style="text-align:right;white-space:nowrap">
             <button class="btn btn-sm" onclick="copyText('${esc(p.proxyString)}')">Copy</button>
             <button class="btn btn-sm btn-green" onclick="testProxy('${esc(p.username)}')">Test</button>
             <button class="btn btn-sm btn-amber" onclick="openEdit('${esc(p.username)}')">Sửa</button>
-            <button class="btn btn-sm" onclick="toggleStatus('${esc(p.username)}','${p.status==='active'?'disabled':'active'}')">${p.status==='active'?'Khóa':'Mở'}</button>
+            ${extraReset}
+            ${toggleBtn}
             <button class="btn btn-sm btn-danger" onclick="delOne('${esc(p.username)}')">Xóa</button>
           </td>
         </tr>`;
@@ -350,14 +495,19 @@
       document.getElementById('cUserWrap').classList.toggle('hidden', mode==='bulk');
       document.getElementById('cPassWrap').classList.toggle('hidden', mode==='bulk');
       document.getElementById('cUser').value = ''; document.getElementById('cPass').value = ''; document.getElementById('cNote').value = '';
+      setQuotaPreset('c', 0, 'GB');
+      document.getElementById('cQuotaCycle').value = 'none';
       document.getElementById('createModal').classList.add('open');
     }
     document.getElementById('createForm').addEventListener('submit', async e => {
       e.preventDefault();
       const mode = document.getElementById('cMode').value;
+      let quotaBytes = 0;
+      try { quotaBytes = readQuotaBytes('c'); } catch (err) { return toast(err.message, true); }
+      const quotaCycle = document.getElementById('cQuotaCycle').value;
       const body = mode==='bulk'
-        ? { count: Number(document.getElementById('cCount').value||1), note: document.getElementById('cNote').value }
-        : { count: 1, username: document.getElementById('cUser').value, password: document.getElementById('cPass').value, note: document.getElementById('cNote').value };
+        ? { count: Number(document.getElementById('cCount').value||1), note: document.getElementById('cNote').value, quotaBytes, quotaCycle }
+        : { count: 1, username: document.getElementById('cUser').value, password: document.getElementById('cPass').value, note: document.getElementById('cNote').value, quotaBytes, quotaCycle };
       try {
         const d = await api('/api/proxies', { method:'POST', body: JSON.stringify(body) });
         closeModal('createModal');
@@ -371,13 +521,30 @@
       document.getElementById('eTitle').textContent = u;
       document.getElementById('ePass').value = '';
       document.getElementById('eRegen').checked = false;
+      document.getElementById('eResetUsage').checked = false;
       document.getElementById('eNote').value = p.note || '';
+      fillQuotaInputs('e', p.quotaBytes || 0);
+      document.getElementById('eQuotaCycle').value = p.quotaCycle || 'none';
+      const qb = Number(p.quotaBytes) || 0;
+      const ub = Number(p.usedBytes) || 0;
+      const limitTxt = qb > 0 ? `${fmtBytes(qb)} (còn ${fmtBytes(Math.max(0, qb - ub))})` : 'Không giới hạn';
+      const resetTxt = p.quotaCycle === 'monthly' && p.quotaResetAt ? `<br>Reset tự động kế tiếp: <b>${esc(p.quotaResetAt)}</b>` : '';
+      const excTxt = p.status === 'quota_exceeded' ? `<br><span style="color:#fcd34d">⚠ Proxy đã tự dừng do hết dung lượng (${esc(p.quotaExceededAt || '')}). Tăng giới hạn hoặc tích Reset data để mở lại.</span>` : '';
+      document.getElementById('eUsageInfo').innerHTML = `Đã dùng: <b>${fmtBytes(ub)}</b> (↑ ${fmtBytes(p.uploadBytes)} / ↓ ${fmtBytes(p.downloadBytes)})<br>Giới hạn hiện tại: <b>${limitTxt}</b>${resetTxt}${excTxt}`;
       document.getElementById('editModal').classList.add('open');
     }
     document.getElementById('editForm').addEventListener('submit', async e => {
       e.preventDefault();
       const u = document.getElementById('eUser').value;
-      const body = { note: document.getElementById('eNote').value, regeneratePassword: document.getElementById('eRegen').checked };
+      let quotaBytes = 0;
+      try { quotaBytes = readQuotaBytes('e'); } catch (err) { return toast(err.message, true); }
+      const body = {
+        note: document.getElementById('eNote').value,
+        regeneratePassword: document.getElementById('eRegen').checked,
+        quotaBytes,
+        quotaCycle: document.getElementById('eQuotaCycle').value,
+        resetUsage: document.getElementById('eResetUsage').checked
+      };
       const np = document.getElementById('ePass').value.trim();
       if (np) body.password = np;
       try {
@@ -389,6 +556,16 @@
     });
     async function toggleStatus(u, st) {
       try { await api('/api/proxies', { method:'PUT', body: JSON.stringify({ username: u, status: st }) }); toast(`${st==='active'?'Đã mở':'Đã khóa'} ${u}`); loadProxies(); } catch (err) { toast(err.message, true); }
+    }
+    async function resetOne(u) {
+      if (!confirm(`Reset dung lượng đã dùng của proxy ${u} về 0? (Nếu đang hết dung lượng sẽ tự mở lại)`)) return;
+      try { await api('/api/proxies', { method:'PATCH', body: JSON.stringify({ usernames: [u] }) }); toast('Đã reset data cho ' + u); loadProxies(); } catch (err) { toast(err.message, true); }
+    }
+    async function resetSelected() {
+      const names = [...document.querySelectorAll('.row-chk:checked')].map(x=>x.value);
+      if (!names.length) return toast('Chưa chọn proxy nào để reset data', true);
+      if (!confirm(`Reset dung lượng đã dùng về 0 cho ${names.length} proxy đã chọn?`)) return;
+      try { await api('/api/proxies', { method:'PATCH', body: JSON.stringify({ usernames: names }) }); toast(`Đã reset data cho ${names.length} proxy`); loadProxies(); } catch (err) { toast(err.message, true); }
     }
     async function delOne(u) {
       if (!confirm(`Xóa proxy ${u}?`)) return;
