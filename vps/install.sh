@@ -156,7 +156,7 @@ systemctl enable squid >/dev/null 2>&1
 systemctl restart squid
 ok "Squid HTTP Proxy dang chay tai port ${HTTP_PORT}"
 
-# ---- 4. Cai dat CRUD Agent API (systemd) ----
+# ---- 4. Cai dat CRUD Agent API + Telegram Bot (systemd) ----
 if [[ -f "${SCRIPT_DIR}/server.py" ]]; then
   cp "${SCRIPT_DIR}/server.py" /opt/proxy-agent/server.py
 else
@@ -164,6 +164,10 @@ else
   exit 1
 fi
 chmod 755 /opt/proxy-agent/server.py
+if [[ -f "${SCRIPT_DIR}/telegram_bot.py" ]]; then
+  cp "${SCRIPT_DIR}/telegram_bot.py" /opt/proxy-agent/telegram_bot.py
+  chmod 755 /opt/proxy-agent/telegram_bot.py
+fi
 
 cat > /opt/proxy-agent/.env <<EOF
 PROXY_API_KEY=${PROXY_API_KEY}

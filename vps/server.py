@@ -14,6 +14,11 @@ from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote, urlparse
 
+try:
+    from telegram_bot import TelegramBotManager
+except ImportError:
+    TelegramBotManager = None
+
 API_KEY = os.environ.get("PROXY_API_KEY", "")
 SERVER_IP = os.environ.get("SERVER_IP", "127.0.0.1")
 HTTP_PORT = int(os.environ.get("HTTP_PORT", "3128"))
@@ -24,6 +29,7 @@ DB_JSON = os.path.join(CONFIG_DIR, "proxy_users.json")
 DB_TEXT = os.path.join(CONFIG_DIR, "proxy_users.db")
 ADMIN_JSON = os.path.join(CONFIG_DIR, "admin.json")
 QUOTA_STATE_JSON = os.path.join(CONFIG_DIR, "quota_state.json")
+TELEGRAM_JSON = os.path.join(CONFIG_DIR, "telegram.json")
 SQUID_PASSWD = "/etc/squid/passwd"
 SQUID_QUOTA_LOG = os.environ.get("SQUID_QUOTA_LOG", "/var/log/squid/quota.log")
 SQUID_ACCESS_LOG = os.environ.get("SQUID_ACCESS_LOG", "/var/log/squid/access.log")
@@ -35,6 +41,7 @@ QUOTA_POLL_INTERVAL = 2.0
 LOCK = threading.Lock()
 _LAST_FLUSH_TS = 0.0
 _DIRTY_USERS = False
+BOT = None
 
 
 def now_utc():
@@ -97,6 +104,7 @@ def normalize_user_quota(info):
         "quotaPeriodStart": info.get("createdAt") or now_iso(),
         "quotaResetAt": "",
         "quotaExceededAt": "",
+        "quotaWarned80": False,
     }
     for k, v in defaults.items():
         if k not in info or info[k] is None:
@@ -373,13 +381,15 @@ def _init_quota_state_locked():
 
 def apply_quota_checks(users, now_dt=None):
     """
-    Apply monthly cycle auto-resets and auto-disable proxies that hit quotaBytes.
-    Returns (changed_users_json, need_squid_sync).
+    Apply monthly cycle auto-resets, 80% warning checks, and auto-disable proxies that hit quotaBytes.
+    Returns (changed_users_json, need_squid_sync, alerts_list).
+    alerts_list items: ("exceeded"|"warning80", user_snapshot_dict)
     """
     dt = now_dt or now_utc()
     ts = fmt_iso(dt)
     changed = False
     need_sync = False
+    alerts = []
     for u, info in users.items():
         if normalize_user_quota(info):
             changed = True
@@ -393,6 +403,7 @@ def apply_quota_checks(users, now_dt=None):
                 info["quotaPeriodStart"] = ts
                 info["quotaResetAt"] = next_reset_iso("monthly", dt)
                 info["quotaExceededAt"] = ""
+                info["quotaWarned80"] = False
                 info["updatedAt"] = ts
                 changed = True
                 if info.get("status") == "quota_exceeded":
@@ -404,19 +415,31 @@ def apply_quota_checks(users, now_dt=None):
         if qb > 0 and ub >= qb and info.get("status") == "active":
             info["status"] = "quota_exceeded"
             info["quotaExceededAt"] = ts
+            info["quotaWarned80"] = True
             info["updatedAt"] = ts
             changed = True
             need_sync = True
+            alerts.append(("exceeded", dict(info)))
             print(
                 f"[proxy-agent] Proxy '{u}' exceeded quota ({ub}/{qb} bytes) -> auto disabled",
                 flush=True,
             )
-    return changed, need_sync
+        elif qb > 0 and ub < qb and info.get("status") == "active":
+            if (ub / qb) >= 0.8 and not info.get("quotaWarned80"):
+                info["quotaWarned80"] = True
+                info["updatedAt"] = ts
+                changed = True
+                alerts.append(("warning80", dict(info)))
+            elif (ub / qb) < 0.8 and info.get("quotaWarned80"):
+                info["quotaWarned80"] = False
+                changed = True
+    return changed, need_sync, alerts
 
 
 def poll_quota_once(force_flush=False):
     """Tail Squid quota log (or fallback access.log), update user counters, enforce limits."""
     global _LAST_FLUSH_TS, _DIRTY_USERS
+    alerts = []
     with LOCK:
         state = load_quota_state()
         if state is None:
@@ -481,7 +504,7 @@ def poll_quota_once(force_flush=False):
                 info["usedBytes"] = int(info.get("usedBytes") or 0) + total
                 bytes_changed = True
 
-        rule_changed, need_sync = apply_quota_checks(users)
+        rule_changed, need_sync, alerts = apply_quota_checks(users)
         if bytes_changed or rule_changed:
             _DIRTY_USERS = True
 
@@ -498,6 +521,13 @@ def poll_quota_once(force_flush=False):
             _LAST_FLUSH_TS = now_ts
         elif lines:
             save_quota_state(state)
+
+    if BOT and alerts:
+        for kind, snap in alerts:
+            if kind == "exceeded":
+                BOT.notify_quota_exceeded(snap)
+            elif kind == "warning80":
+                BOT.notify_quota_warning80(snap)
 
 
 def quota_worker_loop():
@@ -518,6 +548,7 @@ def reset_user_usage(info, now_dt=None):
     info["quotaPeriodStart"] = ts
     info["quotaResetAt"] = next_reset_iso(info.get("quotaCycle", "none"), dt)
     info["quotaExceededAt"] = ""
+    info["quotaWarned80"] = False
     info["updatedAt"] = ts
     if info.get("status") == "quota_exceeded":
         info["status"] = "active"
@@ -708,6 +739,10 @@ class Handler(BaseHTTPRequestHandler):
                     "system": get_system_stats(),
                 },
             )
+        if path == "/api/telegram":
+            if not BOT:
+                return self.send_json(503, {"ok": False, "error": "Module telegram_bot.py chưa sẵn sàng."})
+            return self.send_json(200, {"ok": True, "telegram": BOT.get_public_status()})
         return self.send_json(404, {"ok": False, "error": "Not found"})
 
     def do_POST(self):
@@ -769,89 +804,17 @@ class Handler(BaseHTTPRequestHandler):
             )
 
         if path == "/api/proxies":
-            count = int(body.get("count", 1) or 1)
-            if count < 1 or count > 100:
-                return self.send_json(400, {"ok": False, "error": "count phai tu 1 den 100"})
-            note = str(body.get("note", "")).strip()[:120]
-            custom_user = str(body.get("username", "")).strip() if count == 1 else ""
-            custom_pass = str(body.get("password", "")).strip() if count == 1 else ""
             try:
-                parsed_quota = parse_quota_bytes(body)
-            except Exception as e:
+                created = _create_proxies_op(body)
+                return self.send_json(201, {"ok": True, "created": created})
+            except LookupError as e:
+                return self.send_json(409, {"ok": False, "error": str(e)})
+            except ValueError as e:
                 return self.send_json(400, {"ok": False, "error": str(e)})
-            quota_bytes = 0 if parsed_quota is None else parsed_quota
-            quota_cycle = str(body.get("quotaCycle", "none") or "none").strip().lower()
-            if quota_cycle not in VALID_CYCLES:
-                return self.send_json(400, {"ok": False, "error": "quotaCycle phai la 'none' hoac 'monthly'"})
-
-            with LOCK:
-                users = load_users()
-                created = []
-                for _ in range(count):
-                    if custom_user:
-                        if not USER_RE.match(custom_user):
-                            return self.send_json(
-                                400,
-                                {"ok": False, "error": "Username chi gom chu, so, _, ., - (3-32 ky tu)"},
-                            )
-                        if custom_user in users:
-                            return self.send_json(409, {"ok": False, "error": f"User '{custom_user}' da ton tai"})
-                        u = custom_user
-                    else:
-                        u = gen_username(users)
-
-                    p = custom_pass if custom_pass else gen_password()
-                    if len(p) < 4 or len(p) > 64 or ":" in p:
-                        return self.send_json(
-                            400,
-                            {"ok": False, "error": "Password 4-64 ky tu va khong chua dau ':'"},
-                        )
-                    dt = now_utc()
-                    ts = fmt_iso(dt)
-                    entry = {
-                        "username": u,
-                        "password": p,
-                        "status": "active",
-                        "note": note,
-                        "quotaBytes": quota_bytes,
-                        "usedBytes": 0,
-                        "uploadBytes": 0,
-                        "downloadBytes": 0,
-                        "quotaCycle": quota_cycle,
-                        "quotaPeriodStart": ts,
-                        "quotaResetAt": next_reset_iso(quota_cycle, dt),
-                        "quotaExceededAt": "",
-                        "createdAt": ts,
-                        "updatedAt": ts,
-                    }
-                    users[u] = entry
-                    created.append(format_proxy(entry))
-                sync_files(users)
-
-            return self.send_json(201, {"ok": True, "created": created})
 
         if path == "/api/proxies/reset-usage":
-            mode = str(body.get("mode", "selected") or "selected").strip().lower()
-            with LOCK:
-                users = load_users()
-                reset_count = 0
-                need_sync = False
-                targets = list(users.keys()) if mode == "all" else [str(x).strip() for x in (body.get("usernames") or [])]
-                if not targets and body.get("username"):
-                    targets = [str(body.get("username")).strip()]
-                dt = now_utc()
-                for u in targets:
-                    info = users.get(u)
-                    if not info:
-                        continue
-                    if reset_user_usage(info, dt):
-                        need_sync = True
-                    reset_count += 1
-                if need_sync:
-                    sync_files(users)
-                elif reset_count > 0:
-                    save_users_only(users)
-            return self.send_json(200, {"ok": True, "reset": reset_count, "reactivated": need_sync})
+            res = _reset_usage_op(body)
+            return self.send_json(200, {"ok": True, **res})
 
         if path == "/api/proxies/bulk-delete":
             mode = body.get("mode", "selected")
@@ -888,12 +851,54 @@ class Handler(BaseHTTPRequestHandler):
                 {"ok": ok, "error": r.stderr.strip(), "system": get_system_stats()},
             )
 
+        if path == "/api/telegram":
+            if not BOT:
+                return self.send_json(503, {"ok": False, "error": "Module telegram_bot.py chưa sẵn sàng."})
+            try:
+                st = BOT.update_config(body)
+                return self.send_json(200, {"ok": True, "telegram": st})
+            except Exception as e:
+                return self.send_json(400, {"ok": False, "error": str(e)})
+
+        if path == "/api/telegram/test":
+            if not BOT:
+                return self.send_json(503, {"ok": False, "error": "Module telegram_bot.py chưa sẵn sàng."})
+            try:
+                r = BOT.send_test_message(body.get("chatId"))
+                return self.send_json(200, {"ok": True, **r, "telegram": BOT.get_public_status()})
+            except Exception as e:
+                return self.send_json(400, {"ok": False, "error": str(e)})
+
+        if path == "/api/telegram/sync-commands":
+            if not BOT:
+                return self.send_json(503, {"ok": False, "error": "Module telegram_bot.py chưa sẵn sàng."})
+            try:
+                cnt = BOT.sync_commands()
+                return self.send_json(200, {"ok": True, "commandsCount": cnt, "telegram": BOT.get_public_status()})
+            except Exception as e:
+                return self.send_json(400, {"ok": False, "error": str(e)})
+
+        if path == "/api/telegram/pair-code":
+            if not BOT:
+                return self.send_json(503, {"ok": False, "error": "Module telegram_bot.py chưa sẵn sàng."})
+            code, ttl = BOT.generate_pair_code()
+            return self.send_json(200, {"ok": True, "pairCode": code, "expiresIn": ttl, "telegram": BOT.get_public_status()})
+
         return self.send_json(404, {"ok": False, "error": "Not found"})
 
     def do_PUT(self):
         if not self.require_auth():
             return
         path = urlparse(self.path).path.rstrip("/")
+        if path == "/api/telegram":
+            if not BOT:
+                return self.send_json(503, {"ok": False, "error": "Module telegram_bot.py chưa sẵn sàng."})
+            try:
+                body = self.read_json()
+                st = BOT.update_config(body)
+                return self.send_json(200, {"ok": True, "telegram": st})
+            except Exception as e:
+                return self.send_json(400, {"ok": False, "error": str(e)})
         if not path.startswith("/api/proxies/"):
             return self.send_json(404, {"ok": False, "error": "Not found"})
         username = unquote(path[len("/api/proxies/"):])
@@ -901,81 +906,13 @@ class Handler(BaseHTTPRequestHandler):
             body = self.read_json()
         except Exception as e:
             return self.send_json(400, {"ok": False, "error": f"Invalid JSON: {e}"})
-
         try:
-            new_quota = parse_quota_bytes(body)
-        except Exception as e:
+            out = _update_proxy_op(username, body)
+            return self.send_json(200, {"ok": True, "proxy": out})
+        except FileNotFoundError as e:
+            return self.send_json(404, {"ok": False, "error": str(e)})
+        except ValueError as e:
             return self.send_json(400, {"ok": False, "error": str(e)})
-
-        with LOCK:
-            users = load_users()
-            info = users.get(username)
-            if not info:
-                return self.send_json(404, {"ok": False, "error": "Khong tim thay proxy"})
-            normalize_user_quota(info)
-            if body.get("regeneratePassword"):
-                info["password"] = gen_password()
-            elif "password" in body and str(body["password"]).strip():
-                new_pass = str(body["password"]).strip()
-                if len(new_pass) < 4 or len(new_pass) > 64 or ":" in new_pass:
-                    return self.send_json(
-                        400, {"ok": False, "error": "Password 4-64 ky tu va khong chua ':'"}
-                    )
-                info["password"] = new_pass
-            if "note" in body:
-                info["note"] = str(body["note"]).strip()[:120]
-
-            dt = now_utc()
-            if "quotaCycle" in body:
-                qc = str(body["quotaCycle"] or "none").strip().lower()
-                if qc not in VALID_CYCLES:
-                    return self.send_json(400, {"ok": False, "error": "quotaCycle phai la 'none' hoac 'monthly'"})
-                prev_qc = info.get("quotaCycle", "none")
-                info["quotaCycle"] = qc
-                if qc == "monthly" and (prev_qc != "monthly" or not info.get("quotaResetAt")):
-                    info["quotaPeriodStart"] = fmt_iso(dt)
-                    info["quotaResetAt"] = next_reset_iso("monthly", dt)
-                elif qc == "none":
-                    info["quotaResetAt"] = ""
-
-            if new_quota is not None:
-                info["quotaBytes"] = new_quota
-
-            if body.get("resetUsage"):
-                reset_user_usage(info, dt)
-
-            qb = int(info.get("quotaBytes") or 0)
-            ub = int(info.get("usedBytes") or 0)
-
-            # Check explicit status change
-            if "status" in body:
-                st = str(body["status"]).strip().lower()
-                if st not in ("active", "disabled"):
-                    return self.send_json(400, {"ok": False, "error": "Status khong hop le"})
-                if st == "active" and qb > 0 and ub >= qb:
-                    return self.send_json(
-                        400,
-                        {
-                            "ok": False,
-                            "error": "Proxy đã hết dung lượng! Hãy reset data hoặc tăng giới hạn trước khi mở lại.",
-                        },
-                    )
-                info["status"] = st
-                if st == "active":
-                    info["quotaExceededAt"] = ""
-            else:
-                # Auto-sync active/quota_exceeded state when quota is adjusted
-                if info.get("status") == "quota_exceeded" and (qb == 0 or ub < qb):
-                    info["status"] = "active"
-                    info["quotaExceededAt"] = ""
-                elif info.get("status") == "active" and qb > 0 and ub >= qb:
-                    info["status"] = "quota_exceeded"
-                    info["quotaExceededAt"] = fmt_iso(dt)
-
-            info["updatedAt"] = fmt_iso(dt)
-            sync_files(users)
-            out = format_proxy(info)
-        return self.send_json(200, {"ok": True, "proxy": out})
 
     def do_DELETE(self):
         if not self.require_auth():
@@ -984,13 +921,219 @@ class Handler(BaseHTTPRequestHandler):
         if not path.startswith("/api/proxies/"):
             return self.send_json(404, {"ok": False, "error": "Not found"})
         username = unquote(path[len("/api/proxies/"):])
-        with LOCK:
-            users = load_users()
-            if username not in users:
-                return self.send_json(404, {"ok": False, "error": "Khong tim thay proxy"})
-            del users[username]
+        try:
+            _delete_proxy_op(username)
+            return self.send_json(200, {"ok": True, "deleted": username})
+        except FileNotFoundError as e:
+            return self.send_json(404, {"ok": False, "error": str(e)})
+
+
+# ---------- Shared operations for HTTP API & Telegram Bot ----------
+def _health_op():
+    poll_quota_once()
+    with LOCK:
+        users = load_users()
+    total = len(users)
+    active = sum(1 for u in users.values() if u.get("status") == "active")
+    quota_exceeded = sum(1 for u in users.values() if u.get("status") == "quota_exceeded")
+    total_used = sum(int(u.get("usedBytes") or 0) for u in users.values())
+    return {
+        "ok": True,
+        "serverIp": SERVER_IP,
+        "httpPort": HTTP_PORT,
+        "protocol": "HTTP (Squid)",
+        "counts": {
+            "total": total,
+            "active": active,
+            "disabled": total - active - quota_exceeded,
+            "quotaExceeded": quota_exceeded,
+        },
+        "totalUsedBytes": total_used,
+        "system": get_system_stats(),
+    }
+
+
+def _list_proxies_op():
+    poll_quota_once()
+    with LOCK:
+        users = load_users()
+    items = [format_proxy(v) for v in users.values()]
+    items.sort(key=lambda x: x["createdAt"], reverse=True)
+    return items
+
+
+def _get_proxy_op(username):
+    poll_quota_once()
+    with LOCK:
+        users = load_users()
+        info = users.get(username)
+        return format_proxy(info) if info else None
+
+
+def _create_proxies_op(body):
+    count = int(body.get("count", 1) or 1)
+    if count < 1 or count > 100:
+        raise ValueError("count phai tu 1 den 100")
+    note = str(body.get("note", "")).strip()[:120]
+    custom_user = str(body.get("username", "")).strip() if count == 1 else ""
+    custom_pass = str(body.get("password", "")).strip() if count == 1 else ""
+    parsed_quota = parse_quota_bytes(body)
+    quota_bytes = 0 if parsed_quota is None else parsed_quota
+    quota_cycle = str(body.get("quotaCycle", "none") or "none").strip().lower()
+    if quota_cycle not in VALID_CYCLES:
+        raise ValueError("quotaCycle phai la 'none' hoac 'monthly'")
+
+    with LOCK:
+        users = load_users()
+        created = []
+        for _ in range(count):
+            if custom_user:
+                if not USER_RE.match(custom_user):
+                    raise ValueError("Username chi gom chu, so, _, ., - (3-32 ky tu)")
+                if custom_user in users:
+                    raise LookupError(f"User '{custom_user}' da ton tai")
+                u = custom_user
+            else:
+                u = gen_username(users)
+
+            p = custom_pass if custom_pass else gen_password()
+            if len(p) < 4 or len(p) > 64 or ":" in p:
+                raise ValueError("Password 4-64 ky tu va khong chua dau ':'")
+            dt = now_utc()
+            ts = fmt_iso(dt)
+            entry = {
+                "username": u,
+                "password": p,
+                "status": "active",
+                "note": note,
+                "quotaBytes": quota_bytes,
+                "usedBytes": 0,
+                "uploadBytes": 0,
+                "downloadBytes": 0,
+                "quotaCycle": quota_cycle,
+                "quotaPeriodStart": ts,
+                "quotaResetAt": next_reset_iso(quota_cycle, dt),
+                "quotaExceededAt": "",
+                "quotaWarned80": False,
+                "createdAt": ts,
+                "updatedAt": ts,
+            }
+            users[u] = entry
+            created.append(format_proxy(entry))
+        sync_files(users)
+    return created
+
+
+def _update_proxy_op(username, body):
+    new_quota = parse_quota_bytes(body)
+    with LOCK:
+        users = load_users()
+        info = users.get(username)
+        if not info:
+            raise FileNotFoundError("Khong tim thay proxy")
+        normalize_user_quota(info)
+        if body.get("regeneratePassword"):
+            info["password"] = gen_password()
+        elif "password" in body and str(body["password"]).strip():
+            new_pass = str(body["password"]).strip()
+            if len(new_pass) < 4 or len(new_pass) > 64 or ":" in new_pass:
+                raise ValueError("Password 4-64 ky tu va khong chua ':'")
+            info["password"] = new_pass
+        if "note" in body:
+            info["note"] = str(body["note"]).strip()[:120]
+
+        dt = now_utc()
+        if "quotaCycle" in body:
+            qc = str(body["quotaCycle"] or "none").strip().lower()
+            if qc not in VALID_CYCLES:
+                raise ValueError("quotaCycle phai la 'none' hoac 'monthly'")
+            prev_qc = info.get("quotaCycle", "none")
+            info["quotaCycle"] = qc
+            if qc == "monthly" and (prev_qc != "monthly" or not info.get("quotaResetAt")):
+                info["quotaPeriodStart"] = fmt_iso(dt)
+                info["quotaResetAt"] = next_reset_iso("monthly", dt)
+            elif qc == "none":
+                info["quotaResetAt"] = ""
+
+        if new_quota is not None:
+            info["quotaBytes"] = new_quota
+
+        if body.get("resetUsage"):
+            reset_user_usage(info, dt)
+
+        qb = int(info.get("quotaBytes") or 0)
+        ub = int(info.get("usedBytes") or 0)
+
+        if qb == 0 or (ub / qb) < 0.8:
+            info["quotaWarned80"] = False
+
+        if "status" in body:
+            st = str(body["status"]).strip().lower()
+            if st not in ("active", "disabled"):
+                raise ValueError("Status khong hop le")
+            if st == "active" and qb > 0 and ub >= qb:
+                raise ValueError("Proxy đã hết dung lượng! Hãy reset data hoặc tăng giới hạn trước khi mở lại.")
+            info["status"] = st
+            if st == "active":
+                info["quotaExceededAt"] = ""
+        else:
+            if info.get("status") == "quota_exceeded" and (qb == 0 or ub < qb):
+                info["status"] = "active"
+                info["quotaExceededAt"] = ""
+            elif info.get("status") == "active" and qb > 0 and ub >= qb:
+                info["status"] = "quota_exceeded"
+                info["quotaExceededAt"] = fmt_iso(dt)
+
+        info["updatedAt"] = fmt_iso(dt)
+        sync_files(users)
+        return format_proxy(info)
+
+
+def _reset_usage_op(body):
+    mode = str(body.get("mode", "selected") or "selected").strip().lower()
+    with LOCK:
+        users = load_users()
+        reset_count = 0
+        need_sync = False
+        targets = list(users.keys()) if mode == "all" else [str(x).strip() for x in (body.get("usernames") or [])]
+        if not targets and body.get("username"):
+            targets = [str(body.get("username")).strip()]
+        dt = now_utc()
+        for u in targets:
+            info = users.get(u)
+            if not info:
+                continue
+            if reset_user_usage(info, dt):
+                need_sync = True
+            reset_count += 1
+        if need_sync:
             sync_files(users)
-        return self.send_json(200, {"ok": True, "deleted": username})
+        elif reset_count > 0:
+            save_users_only(users)
+    return {"reset": reset_count, "reactivated": need_sync}
+
+
+def _delete_proxy_op(username):
+    with LOCK:
+        users = load_users()
+        if username not in users:
+            raise FileNotFoundError("Khong tim thay proxy")
+        del users[username]
+        sync_files(users)
+
+
+def _test_proxy_op(username):
+    with LOCK:
+        users = load_users()
+        info = users.get(username)
+    if not info:
+        return {"ok": False, "error": "Khong tim thay proxy", "httpCode": "404", "latencyMs": 0}
+    return test_single_proxy(info["username"], info["password"])
+
+
+def _restart_squid_op():
+    r = subprocess.run(["systemctl", "restart", "squid"], capture_output=True, text=True)
+    return r.returncode == 0, r.stderr.strip()
 
 
 if __name__ == "__main__":
@@ -1001,6 +1144,22 @@ if __name__ == "__main__":
         apply_quota_checks(users)
         sync_files(users)
     poll_quota_once(force_flush=True)
+    if TelegramBotManager is not None:
+        BOT = TelegramBotManager(
+            TELEGRAM_JSON,
+            {
+                "health": _health_op,
+                "list_proxies": _list_proxies_op,
+                "get_proxy": _get_proxy_op,
+                "create_proxies": _create_proxies_op,
+                "update_proxy": _update_proxy_op,
+                "reset_usage": _reset_usage_op,
+                "delete_proxy": _delete_proxy_op,
+                "test_proxy": _test_proxy_op,
+                "restart_squid": _restart_squid_op,
+            },
+        )
+        BOT.start()
     t = threading.Thread(target=quota_worker_loop, daemon=True)
     t.start()
     print(

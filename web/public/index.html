@@ -103,6 +103,7 @@
     <div class="topbar">
       <div class="brand"><div class="logo">FP</div><div><h1>Quản lý HTTP Proxy (Squid)</h1><div style="font-size:12.5px;color:var(--muted)">Định dạng chuẩn <span class="mono">ip:port:user:pass</span> • Tài khoản: <b id="whoamiLabel">admin</b> • Tốc độ không giới hạn</div></div></div>
       <div class="toolbar-group">
+        <button class="btn" onclick="openTgModal()">🤖 Telegram Bot</button>
         <button class="btn" onclick="openPwModal()">🔑 Đổi mật khẩu</button>
         <button class="btn" onclick="restartSquid()">↻ Restart Squid</button>
         <button class="btn" onclick="loadProxies()">⟳ Làm mới</button>
@@ -254,6 +255,60 @@
         <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:16px">
           <button type="button" class="btn" onclick="closeModal('pwModal')">Hủy</button>
           <button type="submit" class="btn btn-primary">Cập nhật</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div class="modal-bg" id="tgModal">
+    <div class="modal" style="max-width:520px">
+      <h2>🤖 Cấu hình Bot Telegram</h2>
+      <div class="info-box" id="tgStatusBox">Đang tải trạng thái bot...</div>
+      <form id="tgForm">
+        <div class="fg">
+          <label style="display:flex;align-items:center;gap:8px;color:var(--text);cursor:pointer">
+            <input type="checkbox" id="tgEnabled" style="width:auto" />
+            <b>Bật Bot Telegram quản lý</b>
+          </label>
+        </div>
+        <div class="fg">
+          <label>Bot Token (từ @BotFather)</label>
+          <div style="display:grid;grid-template-columns:1fr auto;gap:8px">
+            <input id="tgToken" type="password" placeholder="Để trống nếu giữ token hiện tại" autocomplete="off" />
+            <button type="button" class="btn btn-sm" onclick="toggleTgTokenVis()" id="tgEyeBtn">Hiện</button>
+          </div>
+          <div class="hint" id="tgTokenHint">Token được lưu an toàn tại VPS (chmod 600), không lưu trên trình duyệt.</div>
+        </div>
+        <div class="fg">
+          <label>Admin Chat IDs (phân tách bằng dấu phẩy)</label>
+          <input id="tgAdmins" placeholder="vd: 123456789, 987654321" />
+          <div class="hint">Chưa biết Chat ID? Nhắn <code>/start</code> cho bot hoặc tạo mã ghép nối nhanh bên dưới.</div>
+        </div>
+        <div class="fg" style="background:#0b1222;border:1px solid var(--border);border-radius:9px;padding:10px 12px">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+            <span style="font-size:12.5px;color:var(--muted)">Ghép nối Admin nhanh 1 bước:</span>
+            <button type="button" class="btn btn-sm btn-green" onclick="genTgPairCode()">🔑 Tạo mã /pair</button>
+          </div>
+          <div id="tgPairBox" style="margin-top:8px;font-size:12.5px;color:#86efac" class="hidden"></div>
+        </div>
+        <div class="fg">
+          <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
+            <input type="checkbox" id="tgNotify80" style="width:auto" />Cảnh báo khi proxy đạt 80% dung lượng
+          </label>
+          <label style="display:flex;align-items:center;gap:8px;cursor:pointer;margin-top:6px">
+            <input type="checkbox" id="tgNotify100" style="width:auto" />Thông báo &amp; nút Reset khi proxy hết 100% dung lượng
+          </label>
+        </div>
+        <div style="display:flex;flex-wrap:wrap;gap:8px;justify-content:space-between;margin-top:16px">
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <button type="button" class="btn btn-sm" onclick="testTgBot()">📨 Gửi tin test</button>
+            <button type="button" class="btn btn-sm" onclick="syncTgCommands()">⚙ Đồng bộ lệnh</button>
+            <button type="button" class="btn btn-sm btn-danger" onclick="clearTgToken()">Gỡ Token</button>
+          </div>
+          <div style="display:flex;gap:8px">
+            <button type="button" class="btn" onclick="closeModal('tgModal')">Đóng</button>
+            <button type="submit" class="btn btn-primary">Lưu &amp; Áp dụng</button>
+          </div>
         </div>
       </form>
     </div>
@@ -583,6 +638,96 @@
     }
     async function restartSquid() {
       try { await api('/api/squid', { method:'POST' }); toast('Đã restart Squid!'); loadProxies(); } catch (err) { toast(err.message, true); }
+    }
+
+    function toggleTgTokenVis() {
+      const inp = document.getElementById('tgToken');
+      const btn = document.getElementById('tgEyeBtn');
+      const show = inp.type === 'password';
+      inp.type = show ? 'text' : 'password';
+      btn.textContent = show ? 'Ẩn' : 'Hiện';
+    }
+    function renderTgStatus(tg) {
+      const box = document.getElementById('tgStatusBox');
+      const botLink = tg.botUsername ? `<a href="https://t.me/${encodeURIComponent(tg.botUsername)}" target="_blank" style="color:#7dd3fc;text-decoration:none">@${esc(tg.botUsername)}</a>` : '<i>chưa rõ</i>';
+      let stHtml = '';
+      if (!tg.configured) stHtml = '⚪ Chưa gắn Bot Token';
+      else if (tg.running) stHtml = `<span class="dot"></span>Online — ${botLink}`;
+      else if (!tg.enabled) stHtml = `⏸ Đang tắt — ${botLink}`;
+      else stHtml = `<span class="dot off"></span>Chưa chạy — ${botLink}`;
+      const errHtml = tg.lastError ? `<br><span style="color:#fca5a5">Lỗi: ${esc(tg.lastError)}</span>` : '';
+      const adminCnt = (tg.adminChatIds || []).length;
+      box.innerHTML = `Trạng thái: <b>${stHtml}</b><br>Số Admin đã ủy quyền: <b>${adminCnt}</b>${tg.botTokenMasked ? ` • Token: <span class="mono">${esc(tg.botTokenMasked)}</span>` : ''}${errHtml}`;
+      document.getElementById('tgEnabled').checked = Boolean(tg.enabled);
+      document.getElementById('tgAdmins').value = (tg.adminChatIds || []).join(', ');
+      document.getElementById('tgNotify80').checked = tg.notifyQuotaWarning80 !== false;
+      document.getElementById('tgNotify100').checked = tg.notifyQuotaExceeded !== false;
+      document.getElementById('tgToken').value = '';
+      document.getElementById('tgToken').placeholder = tg.configured ? `Đã lưu (${tg.botTokenMasked}) — để trống để giữ nguyên` : 'Dán Bot Token từ @BotFather';
+      const pb = document.getElementById('tgPairBox');
+      if (tg.pairCode) {
+        pb.classList.remove('hidden');
+        const cmd = `/pair ${tg.pairCode}`;
+        pb.innerHTML = `Gửi lệnh này cho bot ${tg.botUsername ? '@'+esc(tg.botUsername) : ''}: <code class="mono" style="background:#020617;padding:2px 6px;border-radius:5px;color:#86efac">${cmd}</code> <button type="button" class="btn btn-sm" style="margin-left:6px;padding:2px 8px" onclick="copyText('${cmd}')">Copy</button> <span style="color:var(--muted)">(còn ${tg.pairExpiresIn||0}s)</span>`;
+      } else {
+        pb.classList.add('hidden');
+      }
+    }
+    async function openTgModal() {
+      document.getElementById('tgStatusBox').textContent = 'Đang tải trạng thái bot...';
+      document.getElementById('tgModal').classList.add('open');
+      try {
+        const d = await api('/api/telegram');
+        renderTgStatus(d.telegram || {});
+      } catch (err) {
+        document.getElementById('tgStatusBox').innerHTML = `<span style="color:#fca5a5">${esc(err.message)}</span>`;
+      }
+    }
+    document.getElementById('tgForm').addEventListener('submit', async e => {
+      e.preventDefault();
+      const body = {
+        enabled: document.getElementById('tgEnabled').checked,
+        adminChatIds: document.getElementById('tgAdmins').value,
+        notifyQuotaWarning80: document.getElementById('tgNotify80').checked,
+        notifyQuotaExceeded: document.getElementById('tgNotify100').checked
+      };
+      const tok = document.getElementById('tgToken').value.trim();
+      if (tok) body.botToken = tok;
+      try {
+        toast('Đang xác thực Token & đồng bộ menu lệnh...');
+        const d = await api('/api/telegram', { method:'POST', body: JSON.stringify(body) });
+        renderTgStatus(d.telegram || {});
+        toast('Đã lưu cấu hình Telegram Bot!');
+      } catch (err) { toast(err.message, true); }
+    });
+    async function testTgBot() {
+      try {
+        const d = await api('/api/telegram', { method:'POST', body: JSON.stringify({ action: 'test' }) });
+        renderTgStatus(d.telegram || {});
+        toast(`Đã gửi tin test tới ${d.sent} Admin!`);
+      } catch (err) { toast(err.message, true); }
+    }
+    async function syncTgCommands() {
+      try {
+        const d = await api('/api/telegram', { method:'POST', body: JSON.stringify({ action: 'sync-commands' }) });
+        renderTgStatus(d.telegram || {});
+        toast(`Đã đồng bộ ${d.commandsCount} lệnh menu cho Bot!`);
+      } catch (err) { toast(err.message, true); }
+    }
+    async function genTgPairCode() {
+      try {
+        const d = await api('/api/telegram', { method:'POST', body: JSON.stringify({ action: 'pair-code' }) });
+        renderTgStatus(d.telegram || {});
+        toast('Đã tạo mã ghép nối /pair ' + d.pairCode);
+      } catch (err) { toast(err.message, true); }
+    }
+    async function clearTgToken() {
+      if (!confirm('Gỡ Bot Token và tắt Telegram Bot?')) return;
+      try {
+        const d = await api('/api/telegram', { method:'POST', body: JSON.stringify({ clearToken: true }) });
+        renderTgStatus(d.telegram || {});
+        toast('Đã gỡ Bot Token!');
+      } catch (err) { toast(err.message, true); }
     }
 
     if (token()) {
