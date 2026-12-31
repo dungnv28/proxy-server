@@ -128,19 +128,27 @@ tail -f /var/log/squid/access.log
 |---|---|---|
 | `POST` | `/api/auth/login` | Xác thực tài khoản Admin (`admin.json`, mặc định `admin/admin`) |
 | `POST` | `/api/auth/change-password` | Đổi mật khẩu Admin (tắt cờ `mustChangePassword`) |
-| `GET` | `/api/health` | Trạng thái Squid, RAM, uptime, số lượng proxy |
-| `GET` | `/api/proxies` | Liệt kê tất cả proxy |
-| `POST` | `/api/proxies` | Tạo 1 hoặc hàng loạt (`count`: 1–100, `username`, `password`, `note`) |
-| `PUT` | `/api/proxies/:username` | Sửa `password`, `regeneratePassword: true`, `status` (`active`/`disabled`), `note` |
+| `GET` | `/api/health` | Trạng thái Squid, RAM, uptime, tổng data đã dùng, số lượng proxy (gồm `quotaExceeded`) |
+| `GET` | `/api/proxies` | Liệt kê tất cả proxy kèm `quotaBytes`, `usedBytes`, `uploadBytes`, `downloadBytes`, `remainingBytes`, `quotaPercent`, `quotaCycle`, `quotaResetAt` |
+| `POST` | `/api/proxies` | Tạo 1 hoặc hàng loạt (`count`: 1–100, `username`, `password`, `note`, `quotaBytes`/`quotaGB`/`quotaMB`, `quotaCycle`: `"none"`/`"monthly"`) |
+| `PUT` | `/api/proxies/:username` | Sửa `password`, `regeneratePassword`, `status`, `note`, `quotaBytes`/`quotaGB`/`quotaMB`, `quotaCycle`, `resetUsage: true` |
+| `POST` | `/api/proxies/reset-usage` | Reset dung lượng đã dùng về 0 (`usernames: [...]` hoặc `mode: "all"`) — tự mở lại proxy `quota_exceeded` |
 | `DELETE` | `/api/proxies/:username` | Xóa 1 proxy |
 | `POST` | `/api/proxies/bulk-delete` | Xóa nhiều (`usernames: [...]`) hoặc tất cả (`mode: "all"`) |
 | `POST` | `/api/proxies/test` | Test live 1 proxy qua Squid (`http://api.ipify.org`) |
 | `POST` | `/api/squid/restart` | Khởi động lại dịch vụ Squid |
+| `GET / POST / PUT` | `/api/telegram` | Xem/cập nhật Bot Token, bật/tắt Bot, `adminChatIds`, cảnh báo 80%/100% |
+| `POST` | `/api/telegram/test` | Gửi tin nhắn kiểm tra tới Admin Telegram |
+| `POST` | `/api/telegram/sync-commands` | Đồng bộ lại menu lệnh (`setMyCommands`) |
+| `POST` | `/api/telegram/pair-code` | Tạo mã ghép nối `/pair <6 số>` dùng 1 lần để cấp quyền Admin |
+
+> **Lưu ý:** Tính năng giới hạn chỉ áp dụng cho **tổng dung lượng dữ liệu (upload + download)** — hết dung lượng sẽ tự chuyển trạng thái `quota_exceeded` và dừng hoạt động. **Tốc độ/băng thông vẫn không giới hạn.**
 
 ### Trên Web Panel Vercel (yêu cầu `Authorization: Bearer <token>` sau `/api/login`)
 - `POST /api/login` — `{ "username": "...", "password": "..." }` → trả HMAC token 24h + cờ `mustChangePassword`
 - `POST /api/change-password` — `{ "currentPassword": "...", "newPassword": "..." }` → đổi mật khẩu & cấp lại token mới
-- `GET / POST / PUT / DELETE /api/proxies` *(bị chặn `403 PASSWORD_CHANGE_REQUIRED` nếu chưa đổi mật khẩu mặc định)*
+- `GET / POST / PUT / PATCH / DELETE /api/proxies` *(PATCH dùng để reset dung lượng đã dùng; bị chặn `403 PASSWORD_CHANGE_REQUIRED` nếu chưa đổi mật khẩu mặc định)*
+- `GET / POST / PUT /api/telegram` *(nút **🤖 Telegram Bot** trên giao diện web; lưu token tại `/etc/proxy-manager/telegram.json` trên VPS)*
 - `POST /api/test`
 - `POST /api/squid`
 

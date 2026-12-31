@@ -120,7 +120,7 @@ http_port ${HTTP_PORT}
 auth_param basic program ${AUTH_HELPER} /etc/squid/passwd
 auth_param basic children 5 startup=1 idle=1
 auth_param basic realm HTTP Proxy Authentication Required
-auth_param basic credentialsttl 10 seconds
+auth_param basic credentialsttl 5 seconds
 auth_param basic casesensitive on
 
 acl authenticated proxy_auth REQUIRED
@@ -145,7 +145,9 @@ connect_timeout 30 seconds
 read_timeout 2 minutes
 request_timeout 2 minutes
 pid_filename /run/squid.pid
+logformat fox_quota %ts.%03tu %[un %>st %<st %st %Ss/%03>Hs %rm
 access_log stdio:/var/log/squid/access.log squid
+access_log stdio:/var/log/squid/quota.log fox_quota
 cache_log /var/log/squid/cache.log
 EOF
 
@@ -154,7 +156,7 @@ systemctl enable squid >/dev/null 2>&1
 systemctl restart squid
 ok "Squid HTTP Proxy dang chay tai port ${HTTP_PORT}"
 
-# ---- 4. Cai dat CRUD Agent API (systemd) ----
+# ---- 4. Cai dat CRUD Agent API + Telegram Bot (systemd) ----
 if [[ -f "${SCRIPT_DIR}/server.py" ]]; then
   cp "${SCRIPT_DIR}/server.py" /opt/proxy-agent/server.py
 else
@@ -162,6 +164,10 @@ else
   exit 1
 fi
 chmod 755 /opt/proxy-agent/server.py
+if [[ -f "${SCRIPT_DIR}/telegram_bot.py" ]]; then
+  cp "${SCRIPT_DIR}/telegram_bot.py" /opt/proxy-agent/telegram_bot.py
+  chmod 755 /opt/proxy-agent/telegram_bot.py
+fi
 
 cat > /opt/proxy-agent/.env <<EOF
 PROXY_API_KEY=${PROXY_API_KEY}
